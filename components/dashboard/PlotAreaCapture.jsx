@@ -2,10 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Crosshair, Loader2, MapPinned, RotateCcw, Trash2 } from "lucide-react";
-import { formatArea, polygonAreaSqM, polygonPerimeterM } from "@/lib/geo";
+import { distanceBetweenPointsM, formatArea, polygonAreaSqM, polygonPerimeterM } from "@/lib/geo";
 
 const GOOD_ACCURACY_M = 15;
 const MIN_PLOT_CORNERS = 4;
+const MIN_CORNER_SEPARATION_M = 2;
 const GPS_CAPTURE_TIMEOUT_MS = 30000;
 
 /**
@@ -57,6 +58,7 @@ export default function PlotAreaCapture({ onChange }) {
 
     setLocating(true);
     let bestFix = null;
+    let bestDuplicate = null;
     let finished = false;
     const finish = (point, message = "") => {
       if (finished) return;
@@ -75,7 +77,9 @@ export default function PlotAreaCapture({ onChange }) {
     };
 
     locationTimeout.current = window.setTimeout(() => {
-      finish(null, bestFix
+      finish(null, bestDuplicate
+        ? `GPS could not distinguish this reading from corner #${bestDuplicate.index + 1}. Check that you're standing at a different plot corner, then try again in open sky.`
+        : bestFix
         ? `GPS accuracy is only ±${Math.round(bestFix.accuracy)} m. Need ±${GOOD_ACCURACY_M} m or better to add this corner. Move to open sky and try again.`
         : "Could not get a GPS fix. Move to open sky and try again.");
     }, GPS_CAPTURE_TIMEOUT_MS);
@@ -90,12 +94,27 @@ export default function PlotAreaCapture({ onChange }) {
         if (!Number.isFinite(fix.accuracy) || fix.accuracy < 0
           || !Number.isFinite(fix.lat) || !Number.isFinite(fix.lng)) return;
         if (!bestFix || fix.accuracy < bestFix.accuracy) bestFix = fix;
-        if (fix.accuracy <= GOOD_ACCURACY_M) finish(fix);
+        if (fix.accuracy <= GOOD_ACCURACY_M) {
+          const duplicateIndex = points.findIndex((point) => {
+            const separationLimitM = Math.max(
+              MIN_CORNER_SEPARATION_M,
+              Math.min(point.accuracy, fix.accuracy) / 2,
+            );
+            return distanceBetweenPointsM(point, fix) < separationLimitM;
+          });
+          if (duplicateIndex === -1) {
+            finish(fix);
+          } else if (!bestDuplicate || fix.accuracy < bestDuplicate.accuracy) {
+            bestDuplicate = { accuracy: fix.accuracy, index: duplicateIndex };
+          }
+        }
       },
       (geoError) => {
         finish(null, geoError.code === 1
           ? "Location permission was denied. Allow location access for this site and try again."
-          : bestFix
+          : bestDuplicate
+            ? `GPS could not distinguish this reading from corner #${bestDuplicate.index + 1}. Check that you're standing at a different plot corner, then try again in open sky.`
+            : bestFix
             ? `GPS accuracy is only ±${Math.round(bestFix.accuracy)} m. Need ±${GOOD_ACCURACY_M} m or better to add this corner. Move to open sky and try again.`
             : "Could not get a GPS fix. Move to open sky and try again.");
       },
@@ -128,7 +147,7 @@ export default function PlotAreaCapture({ onChange }) {
       </div>
 
       <p className="text-[11px] leading-relaxed text-[var(--color-muted)]">
-        Stand at each corner of the plot, in order around its boundary, and tap <strong>Add corner point</strong>. Wait for GPS accuracy of ±{GOOD_ACCURACY_M} m or better; readings with lower accuracy are not saved.
+        Stand at each corner of the plot, in order around its boundary, and tap <strong>Add corner point</strong>. Wait for GPS accuracy of ±{GOOD_ACCURACY_M} m or better; readings with lower accuracy or too close to another corner are not saved.
       </p>
 
       <div className="flex flex-wrap gap-2">
