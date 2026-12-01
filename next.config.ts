@@ -5,6 +5,7 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ["pg"],
 
   experimental: {
+    agentUpgrade: "security",
     serverActions: {
       bodySizeLimit: "4mb",
       allowedOrigins: [
