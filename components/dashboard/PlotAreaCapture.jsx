@@ -1,11 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Crosshair, Loader2, MapPinned, RotateCcw, Trash2 } from "lucide-react";
 import { formatArea, polygonAreaSqM, polygonPerimeterM } from "@/lib/geo";
 
 const GOOD_ACCURACY_M = 15;
 const MIN_PLOT_CORNERS = 4;
+const GPS_CAPTURE_TIMEOUT_MS = 30000;
 
 /**
  * Captures the dimensions of a plot with the device GPS.
@@ -16,6 +17,13 @@ export default function PlotAreaCapture({ onChange }) {
   const [points, setPoints] = useState([]);
   const [locating, setLocating] = useState(false);
   const [error, setError] = useState("");
+  const locationWatch = useRef(null);
+  const locationTimeout = useRef(null);
+
+  useEffect(() => () => {
+    if (locationWatch.current !== null) navigator.geolocation.clearWatch(locationWatch.current);
+    if (locationTimeout.current !== null) window.clearTimeout(locationTimeout.current);
+  }, []);
 
   const metrics = useMemo(() => {
     if (points.length < MIN_PLOT_CORNERS) return null;
@@ -46,23 +54,52 @@ export default function PlotAreaCapture({ onChange }) {
       setError("This device or browser does not support GPS location.");
       return;
     }
+
     setLocating(true);
-    navigator.geolocation.getCurrentPosition(
+    let bestFix = null;
+    let finished = false;
+    const finish = (point, message = "") => {
+      if (finished) return;
+      finished = true;
+      if (locationWatch.current !== null) {
+        navigator.geolocation.clearWatch(locationWatch.current);
+        locationWatch.current = null;
+      }
+      if (locationTimeout.current !== null) {
+        window.clearTimeout(locationTimeout.current);
+        locationTimeout.current = null;
+      }
+      setLocating(false);
+      setError(message);
+      if (point) publish([...points, point]);
+    };
+
+    locationTimeout.current = window.setTimeout(() => {
+      finish(null, bestFix
+        ? `GPS accuracy is only ±${Math.round(bestFix.accuracy)} m. Need ±${GOOD_ACCURACY_M} m or better to add this corner. Move to open sky and try again.`
+        : "Could not get a GPS fix. Move to open sky and try again.");
+    }, GPS_CAPTURE_TIMEOUT_MS);
+
+    locationWatch.current = navigator.geolocation.watchPosition(
       (position) => {
-        setLocating(false);
-        publish([...points, {
+        const fix = {
           lat: position.coords.latitude,
           lng: position.coords.longitude,
           accuracy: position.coords.accuracy,
-        }]);
+        };
+        if (!Number.isFinite(fix.accuracy) || fix.accuracy < 0
+          || !Number.isFinite(fix.lat) || !Number.isFinite(fix.lng)) return;
+        if (!bestFix || fix.accuracy < bestFix.accuracy) bestFix = fix;
+        if (fix.accuracy <= GOOD_ACCURACY_M) finish(fix);
       },
       (geoError) => {
-        setLocating(false);
-        setError(geoError.code === 1
+        finish(null, geoError.code === 1
           ? "Location permission was denied. Allow location access for this site and try again."
-          : "Could not get a GPS fix. Move to open sky and try again.");
+          : bestFix
+            ? `GPS accuracy is only ±${Math.round(bestFix.accuracy)} m. Need ±${GOOD_ACCURACY_M} m or better to add this corner. Move to open sky and try again.`
+            : "Could not get a GPS fix. Move to open sky and try again.");
       },
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 },
+      { enableHighAccuracy: true, maximumAge: 0 },
     );
   };
 
@@ -91,18 +128,18 @@ export default function PlotAreaCapture({ onChange }) {
       </div>
 
       <p className="text-[11px] leading-relaxed text-[var(--color-muted)]">
-        Stand at each corner of the plot, in order around its boundary, and tap <strong>Add corner point</strong>. Capture at least 4 corners to calculate the area.
+        Stand at each corner of the plot, in order around its boundary, and tap <strong>Add corner point</strong>. Wait for GPS accuracy of ±{GOOD_ACCURACY_M} m or better; readings with lower accuracy are not saved.
       </p>
 
       <div className="flex flex-wrap gap-2">
         <button type="button" onClick={addPoint} disabled={locating} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-primary)] px-3 py-2 text-[11px] font-bold text-white disabled:opacity-60">
           {locating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Crosshair className="h-3.5 w-3.5" />}
-          {locating ? "Getting GPS fix..." : "Add corner point"}
+          {locating ? "Improving GPS accuracy..." : "Add corner point"}
         </button>
-        <button type="button" onClick={() => publish(points.slice(0, -1))} disabled={!points.length} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] px-3 py-2 text-[11px] font-semibold text-[var(--color-text)] disabled:opacity-40">
+        <button type="button" onClick={() => publish(points.slice(0, -1))} disabled={!points.length || locating} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] px-3 py-2 text-[11px] font-semibold text-[var(--color-text)] disabled:opacity-40">
           <RotateCcw className="h-3.5 w-3.5" /> Undo last
         </button>
-        <button type="button" onClick={() => publish([])} disabled={!points.length} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] px-3 py-2 text-[11px] font-semibold text-red-400 disabled:opacity-40">
+        <button type="button" onClick={() => publish([])} disabled={!points.length || locating} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] px-3 py-2 text-[11px] font-semibold text-red-400 disabled:opacity-40">
           <Trash2 className="h-3.5 w-3.5" /> Clear
         </button>
       </div>
